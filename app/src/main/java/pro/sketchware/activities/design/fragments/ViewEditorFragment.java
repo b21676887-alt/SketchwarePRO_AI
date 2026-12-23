@@ -49,6 +49,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import org.xmlpull.v1.XmlPullParserException;
 
 import pro.sketchware.util.Helper;
+import pro.sketchware.util.IncludedViews;
 import pro.sketchware.R;
 import pro.sketchware.util.SketchwareUtil;
 import pro.sketchware.activities.editor.view.palette.WidgetsCreatorManager;
@@ -57,6 +58,7 @@ import pro.sketchware.core.project.ProjectDataStore;
 import pro.sketchware.core.callback.ViewEditorCallback;
 import pro.sketchware.core.project.ViewHistoryManager;
 import pro.sketchware.util.ViewUtil;
+import pro.sketchware.activities.editor.view.BuiltInWidgets;
 import pro.sketchware.core.project.WidgetCollectionManager;
 import pro.sketchware.core.codegen.XmlLayoutParser;
 
@@ -298,6 +300,9 @@ public class ViewEditorFragment extends DesignProjectFragment implements MenuPro
         viewEditor.addWidgetLayout(PaletteWidget.LayoutType.d, "");
         viewEditor.extraWidgetLayout("", "RadioGroup");
         viewEditor.extraWidgetLayout("", "RelativeLayout");
+        for (BuiltInWidgets.Preset preset : BuiltInWidgets.inSection(BuiltInWidgets.Section.LAYOUTS)) {
+            viewEditor.addPreset(preset, true);
+        }
         widgetsCreatorManager.addWidgetsByTitle("Layouts");
 
         viewEditor.paletteWidget.extraTitle(Helper.getResString(R.string.logic_editor_category_androidx_components), 0);
@@ -307,6 +312,9 @@ public class ViewEditorFragment extends DesignProjectFragment implements MenuPro
         viewEditor.extraWidgetLayout("", "CardView");
         viewEditor.extraWidgetLayout("", "TextInputLayout");
         viewEditor.extraWidgetLayout("", "SwipeRefreshLayout");
+        for (BuiltInWidgets.Preset preset : BuiltInWidgets.inSection(BuiltInWidgets.Section.ANDROIDX_LAYOUTS)) {
+            viewEditor.addPreset(preset, true);
+        }
         widgetsCreatorManager.addWidgetsByTitle("AndroidX");
 
         viewEditor.addWidget(PaletteWidget.WidgetType.c, "", "EditText", "Edit Text");
@@ -325,7 +333,15 @@ public class ViewEditorFragment extends DesignProjectFragment implements MenuPro
         viewEditor.extraWidget("", "SearchView", "SearchView");
         viewEditor.extraWidget("", "VideoView", "VideoView");
         viewEditor.addWidget(PaletteWidget.WidgetType.h, "", "WebView", "WebView");
+        for (BuiltInWidgets.Preset preset : BuiltInWidgets.inSection(BuiltInWidgets.Section.WIDGETS)) {
+            viewEditor.addPreset(preset, false);
+        }
         widgetsCreatorManager.addWidgetsByTitle("Widgets");
+
+        viewEditor.paletteWidget.extraTitle("Material", 1);
+        for (BuiltInWidgets.Preset preset : BuiltInWidgets.inSection(BuiltInWidgets.Section.MATERIAL_WIDGETS)) {
+            viewEditor.addPreset(preset, false);
+        }
 
         viewEditor.paletteWidget.extraTitle(Helper.getResString(R.string.logic_editor_category_list), 1);
         viewEditor.addWidget(PaletteWidget.WidgetType.e, "", "ListView", "ListView");
@@ -417,6 +433,8 @@ public class ViewEditorFragment extends DesignProjectFragment implements MenuPro
 
                     viewEditor.setSelectedItem(viewEditor.selectView(currentUpdateData), false);
                 } else if (actionType == HistoryViewBean.ACTION_TYPE_REMOVE) {
+                    IncludedViews.forgetLogicReachedThrough(projectData(), sc_id,
+                            projectFileBean.getXmlName(), historyViewBean.getRemovedData());
                     for (ViewBean viewBean : historyViewBean.getRemovedData()) {
                         projectData().removeView(projectFileBean, viewBean);
                     }
@@ -467,6 +485,8 @@ public class ViewEditorFragment extends DesignProjectFragment implements MenuPro
                 propertyViewsDirty = true;
                 int actionType = historyViewBean.getActionType();
                 if (actionType == HistoryViewBean.ACTION_TYPE_ADD) {
+                    IncludedViews.forgetLogicReachedThrough(projectData(), sc_id,
+                            projectFileBean.getXmlName(), historyViewBean.getAddedData());
                     for (ViewBean view : historyViewBean.getAddedData()) {
                         projectData().removeView(projectFileBean, view);
                     }

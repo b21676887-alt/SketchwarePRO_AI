@@ -1,6 +1,7 @@
 package pro.sketchware.core.codegen;
 import pro.sketchware.core.project.BuildConfig;
 import pro.sketchware.core.project.ClassInfo;
+import pro.sketchware.core.project.ProjectDataManager;
 import pro.sketchware.core.project.SketchwareConstants;
 
 import static pro.sketchware.util.relativelayout.RelativeLayoutAttributes.RELATIVE_ID_ATTRIBUTES;
@@ -42,6 +43,7 @@ import pro.sketchware.SketchApplication;
 import pro.sketchware.core.resources.ColorResourceResolver;
 import pro.sketchware.tools.InjectRootLayoutManager;
 import pro.sketchware.util.InjectAttributeHandler;
+import pro.sketchware.util.IncludedViews;
 import pro.sketchware.util.PropertiesUtil;
 import pro.sketchware.util.xml.XmlBuilder;
 
@@ -77,12 +79,27 @@ public class LayoutGenerator {
     private XmlBuilder collapsingToolbarLayout = null;
     private ColorResourceResolver colorResourceResolver;
     private boolean excludeAppCompat;
+    private Boolean includedOnlyCustomView;
 
     public LayoutGenerator(BuildConfig buildConfig, ProjectFileBean projectFileBean) {
         this.buildConfig = buildConfig;
         projectFile = projectFileBean;
         rootManager = new InjectRootLayoutManager(buildConfig.sc_id);
         aci = new AppCompatInjection(buildConfig, projectFileBean);
+    }
+
+    private boolean isIncludedOnlyCustomView() {
+        if (projectFile.fileType != ProjectFileBean.PROJECT_FILE_TYPE_CUSTOM_VIEW
+                || buildConfig.sc_id == null || buildConfig.sc_id.isEmpty()) {
+            return false;
+        }
+        if (includedOnlyCustomView == null) {
+            includedOnlyCustomView = IncludedViews.isIncludedOnly(
+                    ProjectDataManager.getProjectDataManager(buildConfig.sc_id),
+                    buildConfig.sc_id,
+                    projectFile.fileName);
+        }
+        return includedOnlyCustomView;
     }
 
     public static String formatColor(int color) {
@@ -387,20 +404,32 @@ public class LayoutGenerator {
     }
 
     private void writeWidget(XmlBuilder xmlTag, ViewBean viewBean) {
-        String convert = viewBean.convert;
+        String convert = viewBean.convert != null ? viewBean.convert : "";
         var injectHandler = new InjectAttributeHandler(viewBean);
         Set<String> toNotAdd = readAttributesToReplace(viewBean);
         int type = viewBean.type;
+        boolean isInclude = IncludedViews.isInclude(viewBean) || "include".equalsIgnoreCase(convert);
 
-        String xmlRootElement = convert.isEmpty()
-                ? (type == ViewBeans.VIEW_TYPE_LAYOUT_CARDVIEW
-                        ? "com.google.android.material.card.MaterialCardView"
-                        : viewBean.getClassInfo().getClassName())
-                : convert.replace(" ", "");
+        String xmlRootElement = isInclude
+                ? "include"
+                : (convert.isEmpty()
+                        ? (type == ViewBeans.VIEW_TYPE_LAYOUT_CARDVIEW
+                                ? "com.google.android.material.card.MaterialCardView"
+                                : viewBean.getClassInfo().getClassName())
+                        : convert.replace(" ", ""));
         XmlBuilder widgetTag = new XmlBuilder(xmlRootElement);
-        if (convert.equals("include")) {
+        if (isInclude) {
+            if (!toNotAdd.contains("android:id") && IncludedViews.hasXmlId(viewBean) && viewBean.id != null && !viewBean.id.isEmpty()) {
+                widgetTag.addAttribute("android", "id", "@+id/" + viewBean.id);
+            }
             if (!toNotAdd.contains("layout") && !injectHandler.contains("layout")) {
-                widgetTag.addAttribute("", "layout", "@layout/" + viewBean.id);
+                String layoutName = IncludedViews.includedLayout(viewBean);
+                String targetLayout = !layoutName.isEmpty()
+                        ? "@layout/" + layoutName
+                        : ((viewBean.customView != null && !viewBean.customView.isEmpty() && !"none".equalsIgnoreCase(viewBean.customView))
+                                ? (viewBean.customView.startsWith("@layout/") ? viewBean.customView : "@layout/" + viewBean.customView)
+                                : "@layout/" + viewBean.id);
+                widgetTag.addAttribute("", "layout", targetLayout);
             }
         } else {
             if (!toNotAdd.contains("android:id")) {
@@ -421,7 +450,10 @@ public class LayoutGenerator {
                     case ViewBeans.VIEW_TYPE_WIDGET_AUTOCOMPLETETEXTVIEW:
                     case ViewBeans.VIEW_TYPE_WIDGET_MULTIAUTOCOMPLETETEXTVIEW:
                     case ViewBeans.VIEW_TYPE_LAYOUT_BOTTOMNAVIGATIONVIEW:
-                        if (!hasAttr("focusable", viewBean) && !toNotAdd.contains("android:focusable") && !injectHandler.contains("focusable")) {
+                        if (!isIncludedOnlyCustomView()
+                                && !hasAttr("focusable", viewBean)
+                                && !toNotAdd.contains("android:focusable")
+                                && !injectHandler.contains("focusable")) {
                             widgetTag.addAttribute("android", "focusable", "false");
                         }
                         break;
@@ -540,7 +572,7 @@ public class LayoutGenerator {
         }
         addCommonAttributes(widgetTag, viewBean);
         int parentViewType = viewBean.parentType;
-        if (!viewBean.convert.equals("include")) {
+        if (!isInclude) {
             if (parentViewType == ViewBean.VIEW_TYPE_LAYOUT_LINEAR) {
                 writeLayoutGravity(widgetTag, viewBean);
                 int weight = viewBean.layout.weight;
@@ -558,14 +590,21 @@ public class LayoutGenerator {
                 }
             }
         }
-        if (!viewBean.inject.isEmpty()) {
-            widgetTag.addAttributeValue(viewBean.inject.replace(" ", ""));
+        if (viewBean.inject != null && !viewBean.inject.trim().isEmpty()) {
+            widgetTag.addAttributeValue(viewBean.inject.trim());
         }
 
-        if (!viewBean.parentAttributes.isEmpty()) {
+        if (viewBean.parentAttributes != null && !viewBean.parentAttributes.isEmpty()) {
             viewBean.parentAttributes.forEach((key, value) -> {
-                String[] parts = key.split(":");
-                widgetTag.addAttribute(parts[0], parts[1], RELATIVE_ID_ATTRIBUTES.contains(key) ? "@id/" + value : value);
+                if (key == null || value == null) return;
+                int colon = key.indexOf(':');
+                String ns = colon > 0 ? key.substring(0, colon) : "";
+                String attr = colon > 0 ? key.substring(colon + 1) : key;
+                boolean isIdRef = RELATIVE_ID_ATTRIBUTES.contains(key) || attr.contains("_to");
+                String formatted = (isIdRef && !"parent".equals(value) && !value.startsWith("@"))
+                        ? "@id/" + value
+                        : value;
+                widgetTag.addAttribute(ns, attr, formatted);
             });
         }
 
@@ -625,8 +664,8 @@ public class LayoutGenerator {
             aci.inject(floatingActionButtonTag, "FloatingActionButton");
         }
         addCommonAttributes(floatingActionButtonTag, viewBean);
-        if (!viewBean.inject.isEmpty()) {
-            floatingActionButtonTag.addAttributeValue(viewBean.inject.replace(" ", ""));
+        if (viewBean.inject != null && !viewBean.inject.trim().isEmpty()) {
+            floatingActionButtonTag.addAttributeValue(viewBean.inject.trim());
         }
         xmlTag.addChildNode(floatingActionButtonTag);
     }

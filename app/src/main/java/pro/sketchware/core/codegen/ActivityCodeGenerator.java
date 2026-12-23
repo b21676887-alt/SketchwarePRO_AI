@@ -17,6 +17,7 @@ import pro.sketchware.util.library.Material3LibraryManager;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -34,6 +35,7 @@ import pro.sketchware.core.codegen.BlockCodeRegistry;
 import pro.sketchware.core.codegen.BlockInterpreter;
 import pro.sketchware.core.codegen.CodeContext;
 import pro.sketchware.core.build.BuildDefaults;
+import pro.sketchware.util.IncludedViews;
 
 public class ActivityCodeGenerator {
 
@@ -100,12 +102,12 @@ public class ActivityCodeGenerator {
                 buildExtraBlocksMap(getExtraBlockData()),
                 new Material3LibraryManager(eCVar.projectId));
     }
-    
+
     private boolean isImportIndicesEnabled() {
-    return settings != null
-            && ProjectSettings.SETTING_GENERIC_VALUE_TRUE.equals(settings.getValue(
-            ProjectSettings.SETTING_ENABLE_IMPORT_INDICES_LIBRARY,
-            ProjectSettings.SETTING_GENERIC_VALUE_FALSE));
+        return settings != null
+                && ProjectSettings.SETTING_GENERIC_VALUE_TRUE.equals(settings.getValue(
+                ProjectSettings.SETTING_ENABLE_IMPORT_INDICES_LIBRARY,
+                ProjectSettings.SETTING_GENERIC_VALUE_FALSE));
     }
 
     public ActivityCodeGenerator(BuildConfig jqVar, ProjectFileBean projectFileBean, ProjectDataStore eCVar,
@@ -233,11 +235,11 @@ public class ActivityCodeGenerator {
         addRequestCodeConstants();
         addImportsForBlocks();
         if (isImportIndicesEnabled()) {
-             addLocalLibraryImportsAll();
+            addLocalLibraryImportsAll();
         } else {
             addLocalLibraryImports();
         }
-        
+
         StringBuilder sb = new StringBuilder(8192);
         sb.append("package ").append(packageName).append(";").append(EOL)
                 .append(EOL);
@@ -593,6 +595,24 @@ public class ActivityCodeGenerator {
                 eventManager.addLifecycleEvent("onDestroy", "AdView", resolvedId);
             }
         }
+        if (!isViewBindingEnabled) {
+            IncludedViews.Result screenIncluded = IncludedViews.resolve(projectDataManager, projectFileBean.getXmlName());
+            for (IncludedViews.Entry entry : screenIncluded.entries) {
+                String resolvedId = entry.id;
+                if (entry.view.type == ViewBean.VIEW_TYPE_WIDGET_MAPVIEW) {
+                    eventManager.addLifecycleEvent("onStart", "MapView", resolvedId);
+                    eventManager.addLifecycleEvent("onResume", "MapView", resolvedId);
+                    eventManager.addLifecycleEvent("onPause", "MapView", resolvedId);
+                    eventManager.addLifecycleEvent("onStop", "MapView", resolvedId);
+                    eventManager.addLifecycleEvent("onDestroy", "MapView", resolvedId);
+                }
+                if (entry.view.type == ViewBean.VIEW_TYPE_WIDGET_ADVIEW) {
+                    eventManager.addLifecycleEvent("onResume", "AdView", resolvedId);
+                    eventManager.addLifecycleEvent("onPause", "AdView", resolvedId);
+                    eventManager.addLifecycleEvent("onDestroy", "AdView", resolvedId);
+                }
+            }
+        }
         for (ComponentBean comp : projectDataManager.getComponents(projectFileBean.getJavaName())) {
             if (comp.type == ComponentBean.COMPONENT_TYPE_SQLITE) {
                 eventManager.addLifecycleEvent("onDestroy", "SQLiteDatabase", comp.componentId);
@@ -648,13 +668,7 @@ public class ActivityCodeGenerator {
         code = code.replace("LinearLayoutManager(this)", "LinearLayoutManager(getApplicationContext())")
                 .replace("LinearLayoutManager(this,", "LinearLayoutManager(getApplicationContext(),");
 
-        // Most Fragment-specific replacements are handled at generation time by CodeContext
-        // in BlockCodeRegistry, ComponentCodeGenerator, etc. However, Extra Blocks (built-in
-        // and user-defined custom blocks) bypass CodeContext and use String.format() directly,
-        // so we keep a fallback safety net for patterns they may produce.
         if (isFragment) {
-            // Use negative lookbehind to avoid double-transforming CodeContext-generated code
-            // (e.g., getContext().getApplicationContext() must NOT become getContext().getContext().getApplicationContext())
             code = code.replaceAll("(?<!\\.)getApplicationContext\\(\\)", "getContext().getApplicationContext()")
                     .replaceAll("(?<!\\.)getBaseContext\\(\\)", "getActivity().getBaseContext()")
                     .replaceAll("(?<!\\.)getAssets\\(\\)", "getContext().getAssets()")
@@ -774,8 +788,8 @@ public class ActivityCodeGenerator {
                 "return getResources().getDisplayMetrics().heightPixels;" + EOL +
                 "}" + EOL;
     }
-    
-        /**
+
+    /**
      * Android 15+ always draws apps that target API 35+ edge-to-edge, behind the system bars.
      */
     private boolean targetsEdgeToEdge() {
@@ -802,8 +816,6 @@ public class ActivityCodeGenerator {
                 "_statusBarBackground.setBackgroundColor(_statusBarColor);" + EOL +
                 "final android.view.View _navigationBarBackground = new android.view.View(this);" + EOL +
                 "_navigationBarBackground.setBackgroundColor(_navigationBarColor);" + EOL +
-                // Dark icons on light bars and light icons on dark ones
-
                 "android.view.WindowInsetsController _barsController = getWindow().getInsetsController();" + EOL +
                 "if (_barsController != null) {" + EOL +
                 "if (android.graphics.Color.alpha(_statusBarColor) != 0) {" + EOL +
@@ -834,7 +846,6 @@ public class ActivityCodeGenerator {
                 "});" + EOL +
                 "}" + EOL;
     }
-
 
     private void addImport(String classToImport) {
         if (!imports.contains(classToImport)) {
@@ -926,15 +937,12 @@ public class ActivityCodeGenerator {
                 addImport("androidx.drawerlayout.widget.DrawerLayout");
                 addImport("androidx.appcompat.app.ActionBarDrawerToggle");
 
-
                 if (isViewBindingEnabled) {
                     initializeMethodCode.add(
                             "ActionBarDrawerToggle _toggle = new ActionBarDrawerToggle(" +
                                     projectFileBean.getActivityName() + ".this, binding.Drawer, " +
-
                                     (projectFileBean.hasActivityOption(ProjectFileBean.OPTION_ACTIVITY_TOOLBAR) ?
                                             "binding.Toolbar, " : "") +
-
                                     "R.string.app_name, R.string.app_name);" + EOL +
                                     "binding.Drawer.addDrawerListener(_toggle);" + EOL +
                                     "_toggle.syncState();" + EOL
@@ -989,23 +997,43 @@ public class ActivityCodeGenerator {
     }
 
     private void addAdapterCode() {
-        for (ViewBean viewBean : projectDataManager.getCustomViewBeans(projectFileBean.getXmlName())) {
+        ArrayList<ViewBean> adapterViews = new ArrayList<>(projectDataManager.getCustomViewBeans(projectFileBean.getXmlName()));
+        for (IncludedViews.Entry entry : IncludedViews.resolve(projectDataManager, projectFileBean.getXmlName()).entries) {
+            ViewBean view = entry.view;
+            if (usesAdapter(view.type) && !TextUtils.isEmpty(view.customView) && !"none".equals(view.customView)) {
+                adapterViews.add(view);
+            }
+        }
+        for (ViewBean viewBean : adapterViews) {
             String xmlName = ProjectFileBean.getXmlName(viewBean.customView);
-            projectFileBean.getJavaName();
             String eventName = viewBean.id + "_onBindCustomView";
-            String adapterLogic = new BlockInterpreter(projectFileBean.getActivityName(), buildConfig, projectDataManager.getBlocks(projectFileBean.getJavaName(), eventName), isViewBindingEnabled, projectFileBean.getXmlName()).interpretBlocks();
+            IncludedViews.Result itemIncludedViews = IncludedViews.resolve(projectDataManager, xmlName);
+            String adapterLogic = new BlockInterpreter(projectFileBean.getActivityName(), buildConfig,
+                    projectDataManager.getBlocks(projectFileBean.getJavaName(), eventName),
+                    isViewBindingEnabled, xmlName).interpretBlocks();
             String adapterCode;
             if (viewBean.type == ViewBeans.VIEW_TYPE_LAYOUT_VIEWPAGER) {
-                adapterCode = ComponentCodeGenerator.pagerAdapter(codeContext, layoutGenerator, viewBean.id, viewBean.customView, projectDataManager.getViews(xmlName), adapterLogic, isViewBindingEnabled);
+                adapterCode = ComponentCodeGenerator.pagerAdapter(codeContext, layoutGenerator, viewBean.id,
+                        viewBean.customView, projectDataManager.getViews(xmlName), itemIncludedViews, adapterLogic, isViewBindingEnabled);
             } else if (viewBean.type == ViewBeans.VIEW_TYPE_WIDGET_RECYCLERVIEW) {
-                adapterCode = ComponentCodeGenerator.recyclerViewAdapter(codeContext, layoutGenerator, viewBean.id, viewBean.customView, projectDataManager.getViews(xmlName), adapterLogic, isViewBindingEnabled);
+                adapterCode = ComponentCodeGenerator.recyclerViewAdapter(codeContext, layoutGenerator, viewBean.id,
+                        viewBean.customView, projectDataManager.getViews(xmlName), itemIncludedViews, adapterLogic, isViewBindingEnabled);
                 addImport("androidx.recyclerview.widget.LinearLayoutManager");
                 addImport("androidx.recyclerview.widget.RecyclerView");
             } else {
-                adapterCode = ComponentCodeGenerator.getListAdapterCode(codeContext, layoutGenerator, viewBean.id, viewBean.customView, projectDataManager.getViews(xmlName), adapterLogic, isViewBindingEnabled);
+                adapterCode = ComponentCodeGenerator.getListAdapterCode(codeContext, layoutGenerator, viewBean.id,
+                        viewBean.customView, projectDataManager.getViews(xmlName), itemIncludedViews, adapterLogic, isViewBindingEnabled);
             }
             adapterClasses.add(adapterCode);
         }
+    }
+
+    private boolean usesAdapter(int viewType) {
+        return viewType == ViewBean.VIEW_TYPE_WIDGET_LISTVIEW
+                || viewType == ViewBean.VIEW_TYPE_WIDGET_SPINNER
+                || viewType == ViewBeans.VIEW_TYPE_WIDGET_GRIDVIEW
+                || viewType == ViewBeans.VIEW_TYPE_WIDGET_RECYCLERVIEW
+                || viewType == ViewBeans.VIEW_TYPE_LAYOUT_VIEWPAGER;
     }
 
     private String getViewInitializer(ViewBean viewBean) {
@@ -1029,7 +1057,6 @@ public class ActivityCodeGenerator {
             if (index < (pairsSize - 1)) {
                 moreBlocks.add(code);
             } else {
-                // Removes unnecessary newline at end of More Block code
                 moreBlocks.add(code.substring(0, code.length() - 2));
             }
         }
@@ -1117,7 +1144,7 @@ public class ActivityCodeGenerator {
     private void addDrawerComponentInitializer() {
         ArrayList<ViewBean> viewBeans = projectDataManager.getViews(projectFileBean.getXmlName());
         for (ViewBean viewBean : viewBeans) {
-            if (!viewBean.convert.equals("include")) {
+            if (!IncludedViews.isInclude(viewBean) && !"include".equals(viewBean.convert)) {
                 Set<String> toNotAdd = layoutGenerator.readAttributesToReplace(viewBean);
                 if (!toNotAdd.contains("android:id")) {
                     initializeMethodCode.add(getViewInitializer(viewBean));
@@ -1125,15 +1152,22 @@ public class ActivityCodeGenerator {
             }
         }
         if (!isViewBindingEnabled) {
+            String root = projectFileBean.fileName.contains("_fragment") ? "_view" : "";
+            for (IncludedViews.Entry entry : IncludedViews.resolve(projectDataManager, projectFileBean.getXmlName()).entries) {
+                initializeMethodCode.add(entry.id + " = " + entry.lookupExpression(root) + ";");
+            }
             if (projectFileBean.hasActivityOption(ProjectFileBean.OPTION_ACTIVITY_DRAWER)) {
                 ArrayList<ViewBean> drawerBeans = projectDataManager.getViews(projectFileBean.getDrawerXmlName());
                 for (ViewBean viewBean : drawerBeans) {
-                    if (!viewBean.convert.equals("include")) {
+                    if (!IncludedViews.isInclude(viewBean) && !"include".equals(viewBean.convert)) {
                         Set<String> toNotAdd = layoutGenerator.readAttributesToReplace(viewBean);
                         if (!toNotAdd.contains("android:id")) {
                             initializeMethodCode.add(getDrawerViewInitializer(viewBean));
                         }
                     }
+                }
+                for (IncludedViews.Entry entry : IncludedViews.resolve(projectDataManager, projectFileBean.getDrawerXmlName()).entries) {
+                    initializeMethodCode.add("_drawer_" + entry.id + " = " + entry.lookupExpression("_nav_view") + ";");
                 }
             }
         }
@@ -1163,6 +1197,7 @@ public class ActivityCodeGenerator {
 
     private void addFieldsDeclaration() {
         String javaName = projectFileBean.getJavaName();
+        Set<String> declaredIds = new HashSet<>();
         for (Pair<Integer, String> next : new ArrayList<>(projectDataManager.getVariables(javaName))) {
             int variableId = next.first;
             String variableValue = next.second;
@@ -1178,12 +1213,23 @@ public class ActivityCodeGenerator {
             lists.add(getListDeclarationAndAddImports(listVar.first, listVar.second));
         }
         for (ViewBean viewBean : projectDataManager.getViews(projectFileBean.getXmlName())) {
-            if (!viewBean.convert.equals("include")) {
+            if (!IncludedViews.isInclude(viewBean) && !"include".equals(viewBean.convert)) {
                 Set<String> toNotAdd = layoutGenerator.readAttributesToReplace(viewBean);
                 if (!toNotAdd.contains("android:id")) {
                     String viewDeclarations = getViewDeclarationAndAddImports(viewBean);
                     if (!viewDeclarations.isEmpty()) {
                         views.add(viewDeclarations);
+                        if (viewBean.id != null) declaredIds.add(viewBean.id);
+                    }
+                }
+            }
+        }
+        if (!isViewBindingEnabled) {
+            for (IncludedViews.Entry entry : IncludedViews.resolve(projectDataManager, projectFileBean.getXmlName()).entries) {
+                if (declaredIds.add(entry.id)) {
+                    String viewDeclaration = getViewDeclarationAndAddImports(entry.view);
+                    if (!viewDeclaration.isEmpty()) {
+                        views.add(viewDeclaration);
                     }
                 }
             }
@@ -1191,12 +1237,23 @@ public class ActivityCodeGenerator {
 
         if (projectFileBean.hasActivityOption(ProjectFileBean.OPTION_ACTIVITY_DRAWER)) {
             for (ViewBean viewBean : projectDataManager.getViews(projectFileBean.getDrawerXmlName())) {
-                if (!viewBean.convert.equals("include")) {
+                if (!IncludedViews.isInclude(viewBean) && !"include".equals(viewBean.convert)) {
                     Set<String> toNotAdd = layoutGenerator.readAttributesToReplace(viewBean);
                     if (!toNotAdd.contains("android:id")) {
                         String drawerViewDeclarations = getDrawerViewDeclarationAndAddImports(viewBean);
                         if (!drawerViewDeclarations.isEmpty()) {
                             views.add(drawerViewDeclarations);
+                            if (viewBean.id != null) declaredIds.add("_drawer_" + viewBean.id);
+                        }
+                    }
+                }
+            }
+            if (!isViewBindingEnabled) {
+                for (IncludedViews.Entry entry : IncludedViews.resolve(projectDataManager, projectFileBean.getDrawerXmlName()).entries) {
+                    if (declaredIds.add("_drawer_" + entry.id)) {
+                        String viewDeclaration = getDrawerViewDeclarationAndAddImports(entry.view);
+                        if (!viewDeclaration.isEmpty()) {
+                            views.add(viewDeclaration);
                         }
                     }
                 }
@@ -1271,7 +1328,7 @@ public class ActivityCodeGenerator {
                  ViewBeans.VIEW_TYPE_WIDGET_YOUTUBEPLAYERVIEW,
                  ViewBeans.VIEW_TYPE_LAYOUT_TABLAYOUT,
                  ViewBeans.VIEW_TYPE_LAYOUT_VIEWPAGER ->
-                    true; // it's necessary for the adapters, listeners...
+                    true;
             default -> false;
         };
     }
@@ -1284,11 +1341,10 @@ public class ActivityCodeGenerator {
             addImport(value);
         }
     }
-    
+
     private void addLocalLibraryImportsAll() {
         for (String value : mll.getImportLocalLibraryAll()) {
             addImport(value);
         }
     }
-    
 }
