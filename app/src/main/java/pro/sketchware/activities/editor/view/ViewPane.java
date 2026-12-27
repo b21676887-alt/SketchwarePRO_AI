@@ -117,11 +117,9 @@ import pro.sketchware.beans.ViewBeans;
 import pro.sketchware.core.project.ClassInfo;
 import pro.sketchware.core.project.ProjectDataManager;
 import pro.sketchware.core.project.ProjectDataStore;
-import pro.sketchware.core.project.ProjectListManager;
 import pro.sketchware.core.project.ResourceManager;
 import pro.sketchware.core.project.SketchwarePaths;
 import pro.sketchware.core.resources.ColorResourceResolver;
-import pro.sketchware.core.resources.StringResourceResolver;
 import pro.sketchware.graphics.NinePatchDecoder;
 import pro.sketchware.graphics.VectorDrawableLoader;
 import pro.sketchware.tools.InjectRootLayoutManager;
@@ -130,8 +128,8 @@ import pro.sketchware.util.FileUtil;
 import pro.sketchware.util.IncludedViews;
 import pro.sketchware.util.InjectAttributeHandler;
 import pro.sketchware.util.LogUtil;
-import pro.sketchware.util.MapValueHelper;
 import pro.sketchware.util.ProjectFile;
+import pro.sketchware.util.ProjectStrings;
 import pro.sketchware.util.PropertiesUtil;
 import pro.sketchware.util.SvgUtils;
 import pro.sketchware.util.ThemeUtils;
@@ -156,8 +154,6 @@ public class ViewPane extends RelativeLayout {
     private int defaultTextColor = 0;
     private int defaultHintColor = 0;
     private Material3LibraryManager material3LibraryManager;
-    private HashMap<String, String> xmlStringCache = null;
-    private String xmlStringCacheScId = null;
     private HashMap<String, String> importedFontPathCache = null;
     private String importedFontPathCacheScId = null;
     private String screenXml;
@@ -1569,30 +1565,12 @@ public class ViewPane extends RelativeLayout {
     }
 
     public String getXmlString(String key) {
-        if (sc_id == null) return key;
-        if (xmlStringCache == null || !sc_id.equals(xmlStringCacheScId)) {
-            xmlStringCache = new HashMap<>();
-            xmlStringCacheScId = sc_id;
-            String filePath = SketchwarePaths.getProjectResourceValuesFilePath(sc_id, "strings.xml");
-            ArrayList<HashMap<String, Object>> stringsListMap = new ArrayList<>();
-            new StringResourceResolver().convertXmlStringsToListMap(FileUtil.readFileIfExist(filePath), stringsListMap);
-            for (HashMap<String, Object> map : stringsListMap) {
-                Object keyObj = map.get("key");
-                Object textObj = map.get("text");
-                if (keyObj != null && textObj != null) {
-                    xmlStringCache.put(stringsStart + keyObj.toString().trim(), textObj.toString());
-                }
-            }
-        }
-        if (key.equals("@string/app_name") && !xmlStringCache.containsKey(key)) {
-            return MapValueHelper.getString(ProjectListManager.getProjectById(sc_id), "my_app_name");
-        }
-        String value = xmlStringCache.get(key);
-        return value != null ? value : key;
+        if (sc_id == null || key == null) return key;
+        return ProjectStrings.resolve(sc_id, key);
     }
 
     public void invalidateXmlStringCache() {
-        xmlStringCache = null;
+        // ProjectStrings manages its own versioned cache and listener notifications.
     }
 
     private void updateEditText(EditText editText, ViewBean viewBean) {
