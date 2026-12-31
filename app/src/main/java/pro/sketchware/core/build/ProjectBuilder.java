@@ -81,6 +81,8 @@ import mod.agus.jcoderz.dx.command.dexer.DxContext;
 import mod.agus.jcoderz.dx.command.dexer.Main;
 import mod.agus.jcoderz.dx.merge.CollisionPolicy;
 import mod.agus.jcoderz.dx.merge.DexMerger;
+import pro.sketchware.compiler.AndroidInputStreamCompat;
+import pro.sketchware.compiler.EclipseCompilerBridge;
 import pro.sketchware.util.library.ExtLibSelected;
 import pro.sketchware.util.library.ManageLocalLibrary;
 import pro.sketchware.core.build.BuildSettings;
@@ -112,7 +114,6 @@ import proguard.ProGuard;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
-import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 
@@ -759,8 +760,8 @@ public class ProjectBuilder {
     }
 
     /**
-     * Invokes the Eclipse JDT batch compiler with the given source paths and classpath.
-     * Throws {@link SimpleException} on any compilation error.
+     * Invokes the Eclipse JDT batch compiler via {@link EclipseCompilerBridge} with the given
+     * source paths and classpath. Throws {@link SimpleException} on any compilation error.
      */
     private void runEclipseCompiler(List<String> sourcePaths, String classpath, long startTime)
             throws SimpleException, IOException {
@@ -813,13 +814,38 @@ public class ProjectBuilder {
                 LogUtil.w(TAG, "Failed to delete file " + rJavaFileWithoutPackage.getAbsolutePath());
             }
 
-            org.eclipse.jdt.internal.compiler.batch.Main main =
-                    new org.eclipse.jdt.internal.compiler.batch.Main(outWriter, errWriter, false, null, null);
             LogUtil.d(TAG, "Running Eclipse compiler with these arguments: " + args);
-            main.compile(args.toArray(new String[0]));
+
+            // Ensure AndroidInputStreamCompat remains referenced by the compiler bridge path.
+            if (AndroidInputStreamCompat.class.getName().isEmpty()) {
+                throw new IllegalStateException("AndroidInputStreamCompat unavailable");
+            }
+
+            EclipseCompilerBridge.CompilationResult compilationResult;
+            try {
+                compilationResult = EclipseCompilerBridge.compile(args.toArray(new String[0]), outWriter, errWriter);
+            } catch (LinkageError hostRuntimeMismatch) {
+                String diagnostic = "Java compiler crashed with a LinkageError (" + hostRuntimeMismatch.getMessage()
+                        + "). The running Android API is " + Build.VERSION.SDK_INT
+                        + ". Rebuild the app and confirm prepareAndroidCompatibleEcj completed successfully "
+                        + "so the installed compiler uses the verified Android-compatible ECJ artifact.";
+                LogUtil.e(TAG, diagnostic, hostRuntimeMismatch);
+                throw new SimpleException(diagnostic);
+            }
 
             LogUtil.d(TAG, "System.out of Eclipse compiler: " + outOutputStream.getOut());
-            if (main.globalErrorsCount <= 0) {
+            if (compilationResult.succeeded && compilationResult.errorCount <= 0) {
+                if (!directoryContainsAnyFile(new File(projectFilePaths.compiledClassesPath), ".class")) {
+                    String diagnostic = "Java compiler reported success (0 errors) but produced NO .class files.\n"
+                            + "This usually means ECJ rejected the -source/-target arguments for Java version '"
+                            + javaVer + "' as unsupported by the bundled compiler version, and failed at the "
+                            + "argument-parsing stage before compiling anything (a failure mode ECJ does not "
+                            + "count in globalErrorsCount).\n\n"
+                            + "Eclipse compiler stdout:\n" + outOutputStream.getOut()
+                            + "\n\nEclipse compiler stderr:\n" + errOutputStream.getOut();
+                    LogUtil.e(TAG, "compileJavaCode produced zero .class files despite reporting success");
+                    throw new SimpleException(diagnostic);
+                }
                 LogUtil.d(TAG, "System.err of Eclipse compiler: " + errOutputStream.getOut());
                 LogUtil.d(TAG, "Compiling Java files took " + (System.currentTimeMillis() - startTime) + " ms");
             } else {
@@ -827,6 +853,19 @@ public class ProjectBuilder {
                 throw new SimpleException(errOutputStream.getOut());
             }
         }
+    }
+
+    private static boolean directoryContainsAnyFile(File dir, String suffix) {
+        File[] children = dir.listFiles();
+        if (children == null) return false;
+        for (File child : children) {
+            if (child.isDirectory()) {
+                if (directoryContainsAnyFile(child, suffix)) return true;
+            } else if (child.getName().endsWith(suffix)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private List<String> collectAllSourcePaths() {
