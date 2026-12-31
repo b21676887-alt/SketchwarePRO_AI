@@ -133,11 +133,122 @@ class SvgUtils(private val context: Context) {
     fun convert(inputFilePath: String, outputDir: String, fillColor: String?) {
         try {
             Files.createDirectories(Paths.get(outputDir))
-            convertToVector(inputFilePath, outputDir, fillColor)
+            val resolvedColor = sanitizeSvgColor(fillColor)
+            val sourceForConversion = if (resolvedColor != null) {
+                createModifiedSvg(inputFilePath, resolvedColor)
+            } else {
+                inputFilePath
+            }
+            convertToVector(sourceForConversion, outputDir, resolvedColor)
         } catch (e: Exception) {
             Log.e("SvgUtils", "convert failed input=$inputFilePath outputDir=$outputDir", e)
             throw e
         }
+    }
+
+    private fun sanitizeSvgColor(color: String?): String? {
+        val trimmed = color?.trim()
+        if (trimmed.isNullOrEmpty()) return null
+        if (trimmed.startsWith("@") || trimmed.startsWith("?")) {
+            return null
+        }
+        return trimmed
+    }
+
+    private fun createModifiedSvg(inputFilePath: String, fillColor: String): String {
+        val inputData = String(Files.readAllBytes(Paths.get(inputFilePath)), Charsets.UTF_8)
+
+        val factory = XmlPullParserFactory.newInstance()
+        factory.isNamespaceAware = true
+
+        val inputParser = factory.newPullParser()
+        inputParser.setInput(StringReader(inputData))
+
+        val writer = StringWriter()
+        val serializer = factory.newSerializer()
+        serializer.setOutput(writer)
+
+        serializer.startDocument("UTF-8", true)
+
+        val svgUsesStroke = Regex(
+            """<(path|circle|rect|ellipse|line|polygon|polyline|g)\b[^>]*\bstroke\s*=\s*"(?!(none|transparent)\b)[^"]*"""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(inputData)
+
+        while (inputParser.eventType != XmlPullParser.END_DOCUMENT) {
+            when (inputParser.eventType) {
+                XmlPullParser.START_TAG -> {
+                    val tag = inputParser.name
+                    serializer.startTag(inputParser.namespace, tag)
+
+                    val attrCount = inputParser.attributeCount
+                    var hasFillAttr = false
+                    var fillValue: String? = null
+                    var hasStrokeAttr = false
+
+                    for (i in 0 until attrCount) {
+                        val attrName = inputParser.getAttributeName(i)
+                        if (attrName == "fill") {
+                            hasFillAttr = true
+                            fillValue = inputParser.getAttributeValue(i)
+                        } else if (attrName == "stroke") {
+                            hasStrokeAttr = true
+                        }
+                    }
+
+                    for (i in 0 until attrCount) {
+                        val attrName = inputParser.getAttributeName(i)
+                        val attrValue = inputParser.getAttributeValue(i)
+                        val isNoneOrTransparent = attrValue.equals("none", ignoreCase = true) ||
+                            attrValue.equals("transparent", ignoreCase = true)
+
+                        val updatedValue = when {
+                            attrName == "fill" && shouldApplyFillColor(tag) && !isNoneOrTransparent -> fillColor
+                            attrName == "stroke" && shouldApplyStrokeColor(tag) && !isNoneOrTransparent -> fillColor
+                            attrValue.equals("currentColor", ignoreCase = true) -> fillColor
+                            else -> attrValue
+                        }
+                        serializer.attribute(null, attrName, updatedValue)
+                    }
+
+                    if (shouldApplyFillColor(tag) && !hasFillAttr && !svgUsesStroke) {
+                        serializer.attribute(null, "fill", fillColor)
+                    } else if (hasFillAttr && fillValue.equals("currentColor", ignoreCase = true)) {
+                        serializer.attribute(null, "fill", fillColor)
+                    }
+
+                    if (tag == "svg" && svgUsesStroke && !hasFillAttr) {
+                        serializer.attribute(null, "fill", "none")
+                    }
+
+                    if (shouldApplyStrokeColor(tag) && !hasStrokeAttr && svgUsesStroke) {
+                        serializer.attribute(null, "stroke", fillColor)
+                    }
+                }
+
+                XmlPullParser.END_TAG -> {
+                    serializer.endTag(inputParser.namespace, inputParser.name)
+                }
+
+                XmlPullParser.TEXT -> {
+                    serializer.text(inputParser.text)
+                }
+            }
+            inputParser.next()
+        }
+
+        serializer.endDocument()
+
+        Files.write(Paths.get(inputFilePath), writer.toString().toByteArray(Charsets.UTF_8))
+        return inputFilePath
+    }
+
+    private fun shouldApplyFillColor(tag: String?): Boolean {
+        return tag in setOf("path", "circle", "rect", "ellipse", "polygon", "polyline")
+    }
+
+    private fun shouldApplyStrokeColor(tag: String?): Boolean {
+        return tag in setOf("path", "circle", "rect", "ellipse", "line", "polygon", "polyline", "g")
     }
 
     private fun convertToVector(inputFilePath: String, outputDir: String, fillColor: String?) {

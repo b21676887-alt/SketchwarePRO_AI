@@ -249,7 +249,14 @@ public class ImageListFragment extends BaseFragment implements MenuProvider {
                     copyFile(sourcePath, svgPath);
                     Map<String, Object> colorInfo = colorMap.get(index);
                     Object colorHexValue = colorInfo != null ? colorInfo.get("colorHex") : null;
-                    String colorHex = colorHexValue != null ? colorHexValue.toString() : "#FFFFFF";
+                    Object colorIntValue = colorInfo != null ? colorInfo.get("color") : null;
+
+                    String colorHex = "#FFFFFF";
+                    if (colorHexValue != null && colorHexValue.toString().startsWith("#")) {
+                        colorHex = colorHexValue.toString();
+                    } else if (colorIntValue instanceof Number n) {
+                        colorHex = String.format("#%06X", 0xFFFFFF & n.intValue());
+                    }
                     svgUtils.convert(svgPath, projectImagesDirectory, colorHex);
                 } else {
                     BitmapUtil.processAndSaveBitmap(sourcePath, image.isNinePatch() ? imageBasePath + ".9.png" : imageBasePath + ".png", image.rotate, image.flipHorizontal, image.flipVertical);
